@@ -934,6 +934,7 @@ export default function HandTyper() {
   const totalIncorrectRef = useRef(0);
   const [activePassageIdx, setActivePassageIdx] = useState(0);
   const [refFadeKey, setRefFadeKey] = useState(0);
+  const skipNextFadeRef = useRef(false);
   const [browsePassageIdx, _setBrowsePassageIdx] = useState(null); // null = follow cursor
   const browsePassageIdxRef = useRef(null);
   const setBrowsePassageIdx = useCallback((valOrFn) => {
@@ -1012,7 +1013,11 @@ export default function HandTyper() {
     totalIncorrectRef.current = 0;
     setActivePassageIdx(passageMap[0] ?? 0);
     setBrowsePassageIdx(null);
-    setRefFadeKey((k) => k + 1);
+    if (skipNextFadeRef.current) {
+      skipNextFadeRef.current = false;
+    } else {
+      setRefFadeKey((k) => k + 1);
+    }
     if (mode === "time") setTimeLeft(timeDuration);
   }, [flatText, passageMap, mode]);
 
@@ -1158,18 +1163,43 @@ export default function HandTyper() {
       return;
     }
 
+    // Enter while browsing a passage — jump to it (no need to hold Tab)
+    if (e.key === "Enter" && browsePassageIdxRef.current != null) {
+      e.preventDefault();
+      const target = browsePassageIdxRef.current;
+      // Don't update activePassageIdx or browsePassageIdx here — the init effect
+      // handles both when flatText changes. Changing them here creates a render
+      // where they're out of sync with charPassageMap, causing flashes and
+      // false passage-completed marks.
+      skipNextFadeRef.current = true;
+      // Regenerate tokens starting from the target passage
+      // The init useEffect will handle all state reset via flatText change
+      if (mode === "time") {
+        setWordTokens(generateWordsForTimeMode(target));
+      } else {
+        const targetWords = [];
+        const pWords = PASSAGES[target].text.split(/\s+/).filter(Boolean);
+        pWords.forEach((w) => targetWords.push({ word: w, passageIdx: target }));
+        let pool = shuffle(buildWordPool());
+        let idx = 0;
+        while (targetWords.length < wordCount + 50) {
+          if (idx >= pool.length) { pool = shuffle(buildWordPool()); idx = 0; }
+          targetWords.push(pool[idx++]);
+        }
+        setWordTokens(targetWords);
+      }
+      setTimeout(focusInput, 50);
+      return;
+    }
+
     // Tab combos
     if (tabPressedRef.current) {
       if (e.key === "Enter") {
         e.preventDefault();
-        // If browsing a different passage, jump to it
+        // If browsing a passage, jump to it instead of restarting
         if (browsePassageIdxRef.current != null) {
-          // Jump to browsed passage — regenerate text starting from it
-          e.preventDefault();
           const target = browsePassageIdxRef.current;
-          setBrowsePassageIdx(null);
-          // Regenerate tokens starting from the target passage
-          // The init useEffect will handle all state reset via flatText change
+          skipNextFadeRef.current = true;
           if (mode === "time") {
             setWordTokens(generateWordsForTimeMode(target));
           } else {
@@ -1185,9 +1215,9 @@ export default function HandTyper() {
             setWordTokens(targetWords);
           }
           setTimeout(focusInput, 50);
-          return;
+        } else {
+          restartTest(false);
         }
-        restartTest(false);
         return;
       }
       if (e.key === "1") { e.preventDefault(); setMode("time"); restartTest(true, "time"); return; }
@@ -1467,14 +1497,16 @@ export default function HandTyper() {
             <SessionPanel sessionHistory={sessionHistory} onClose={() => setShowSession(false)} />
           ) : (
             <>
-              <div style={{ flex: "1 1 0", overflow: "auto", minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "center" }}>
-                <div style={{
-                  textAlign: "center", fontSize: "0.6rem", color: browsePassageIdx != null ? C.muted : "transparent",
-                  padding: "12px 0 0", fontFamily: "'JetBrains Mono', monospace",
-                  pointerEvents: browsePassageIdx != null ? "auto" : "none",
-                }}>
-                  browsing {(browsePassageIdx ?? 0) + 1}/{PASSAGES.length} · Enter to jump · type to return
-                </div>
+              <div style={{
+                height: 20, flexShrink: 0,
+                textAlign: "center", fontSize: "0.6rem", color: browsePassageIdx != null ? C.muted : "transparent",
+                fontFamily: "'JetBrains Mono', monospace",
+                pointerEvents: browsePassageIdx != null ? "auto" : "none",
+                display: "flex", alignItems: "center", justifyContent: "center",
+              }}>
+                browsing {(browsePassageIdx ?? 0) + 1}/{PASSAGES.length} · Enter to jump · type to return
+              </div>
+              <div style={{ flex: "1 1 0", overflow: "auto", minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "center", position: "relative" }}>
                 <ReferencePanel passageIdx={browsePassageIdx != null ? browsePassageIdx : activePassageIdx} fadeKey={refFadeKey} direction={refDirection} />
               </div>
               <LabyrinthProgress completedPassages={completedPassages} activePassageIdx={browsePassageIdx != null ? browsePassageIdx : activePassageIdx} total={PASSAGES.length} />
